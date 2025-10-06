@@ -1,0 +1,185 @@
+<!doctype html>
+
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Кнопка 1368 — 0.001 монета за клик</title>
+  <style>
+    :root{--bg:#0f1724;--card:#0b1220;--accent:#06b6d4;--muted:#94a3b8}
+    html,body{height:100%;margin:0;font-family:Inter, system-ui, Arial, sans-serif;background:linear-gradient(180deg,#071024 0%, #07182a 100%);color:#e6eef6}
+    .wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
+    .card{background:rgba(255,255,255,0.03);padding:32px;border-radius:16px;box-shadow:0 8px 30px rgba(2,6,23,0.6);width:100%;max-width:540px;text-align:center}
+    h1{margin:0 0 12px;font-size:20px}
+    .balance{font-size:18px;color:var(--accent);margin-bottom:18px}
+    #btn{display:inline-grid;place-items:center;width:320px;height:120px;border-radius:20px;background:linear-gradient(180deg,#083447,#044b56);border:3px solid rgba(255,255,255,0.06);font-size:44px;font-weight:700;cursor:pointer;user-select:none}
+    #btn:active{transform:translateY(1px)}
+    .note{color:var(--muted);font-size:13px;margin-top:14px}
+    .log{margin-top:16px;font-size:13px;color:#bcd7e0;max-height:130px;overflow:auto;text-align:left;padding:8px;border-radius:8px;background:rgba(255,255,255,0.01)}
+    .modal{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(2,6,23,0.6)}
+    .modal.open{display:flex}
+    .challenge{background:#071827;padding:20px;border-radius:12px;width:320px;text-align:center}
+    .challenge input[type=range]{width:100%}
+    .small{font-size:12px;color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Нажми большую кнопку</h1>
+      <div class="balance">Баланс: <span id="balance">0.000</span> монет</div>
+      <div id="btn" role="button" aria-label="1368">1368</div>
+      <div class="note">За каждый валидный клик — +0.001 монеты. Защита от автокликеров активна.</div>
+      <div class="log" id="log"></div>
+    </div>
+  </div>  <div class="modal" id="modal">
+    <div class="challenge">
+      <div class="small">Подтвердите, что вы человек</div>
+      <p id="challengeText">Передвиньте ползунок в крайнее правое положение</p>
+      <input type="range" id="slider" min="0" max="100" value="0">
+      <div style="margin-top:10px"><button id="challengeOk">Проверить</button></div>
+    </div>
+  </div>  <script>
+    // Хранение баланса как целого: 1 = 0.001 монеты
+    const BALANCE_KEY = 'balance_1368_v1';
+    const balanceEl = document.getElementById('balance');
+    const btn = document.getElementById('btn');
+    const log = document.getElementById('log');
+    const modal = document.getElementById('modal');
+    const slider = document.getElementById('slider');
+    const challengeOk = document.getElementById('challengeOk');
+
+    // helper
+    function centsToStr(n){ return (n/1000).toFixed(3); }
+    function loadBalance(){ return parseInt(localStorage.getItem(BALANCE_KEY) || '0', 10); }
+    function saveBalance(v){ localStorage.setItem(BALANCE_KEY, ''+v); }
+
+    // инициализация
+    let balance = loadBalance();
+    balanceEl.textContent = centsToStr(balance);
+
+    // анти-бот механизмы (клиентская логика — для демонстрации; для реальной валюты нужна серверная проверка)
+    const clicks = []; // метки времени кликов
+    const positions = []; // {x,y}
+    const MAX_HISTORY = 16;
+
+    let pointerDownTime = 0;
+
+    function addLog(text){ const el = document.createElement('div'); el.textContent = (new Date()).toLocaleTimeString() + ' — ' + text; log.prepend(el); if(log.children.length>200) log.removeChild(log.lastChild); }
+
+    // detect automated uniform clicks: check intervals and stddev
+    function isSuspicious(){
+      if(clicks.length < 6) return false; // мало данных
+      const intervals = [];
+      for(let i=1;i<clicks.length;i++) intervals.push(clicks[i]-clicks[i-1]);
+      const mean = intervals.reduce((a,b)=>a+b,0)/intervals.length;
+      const variance = intervals.reduce((a,b)=>a+Math.pow(b-mean,2),0)/intervals.length;
+      const std = Math.sqrt(variance);
+      // если интервалы очень маленькие (слишком быстрые) — подозрительно
+      if(mean < 200) return true; // в среднем меньше 200ms
+      // если stddev слишком маленький — подозрительно (слишком точный ритм)
+      if(std < 40 && mean < 2000) return true;
+      // если стандартное отклонение близко к нулю и частые клики
+      return false;
+    }
+
+    function hasNoPointerMovement(){
+      if(positions.length < 3) return false;
+      // расстояние между соседними позициями
+      let moved = 0;
+      for(let i=1;i<positions.length;i++){
+        const dx = positions[i].x - positions[i-1].x;
+        const dy = positions[i].y - positions[i-1].y;
+        moved += Math.sqrt(dx*dx+dy*dy);
+      }
+      // если за последние несколько кликов пользователь почти не двигался — возможно автокликер
+      return moved < 30;
+    }
+
+    function requireHumanChallenge(){
+      modal.classList.add('open');
+      slider.value = 0;
+      addLog('Показана human-челлендж форма');
+    }
+
+    function closeChallenge(){ modal.classList.remove('open'); }
+
+    // Основная обработка валидного клика
+    function acceptClick(){
+      balance += 1; // +0.001 = +1 internal
+      saveBalance(balance);
+      balanceEl.textContent = centsToStr(balance);
+      addLog('+0.001 монета зачтена');
+    }
+
+    // Блокировка если слишком частые попытки
+    function isRateLimited(){
+      if(clicks.length < 2) return false;
+      const last = clicks[clicks.length-1];
+      const prev = clicks[clicks.length-2];
+      if(last - prev < 120) return true; // меньше 120ms — жесткая блокировка
+      return false;
+    }
+
+    // события указателя
+    document.addEventListener('pointermove', e=>{
+      const now = Date.now();
+      positions.push({t:now, x:e.clientX, y:e.clientY});
+      if(positions.length>MAX_HISTORY) positions.shift();
+    });
+
+    btn.addEventListener('pointerdown', e=>{
+      pointerDownTime = Date.now();
+    });
+
+    btn.addEventListener('pointerup', e=>{
+      const now = Date.now();
+      const hold = now - pointerDownTime;
+      clicks.push(now);
+      if(clicks.length>MAX_HISTORY) clicks.shift();
+      // проверки
+      // 1) Требуем минимальное удержание (imitate human press) — хотя бы 60ms
+      if(hold < 50){ addLog('Нажатие слишком короткое — отклонено'); return; }
+      // 2) Проверка скорости
+      if(isRateLimited()){ addLog('Слишком быстро — заблокировано'); return; }
+      // 3) Проверка движения указателя
+      if(hasNoPointerMovement()){ addLog('Недостаточная активность мыши — челлендж'); requireHumanChallenge(); return; }
+      // 4) Сложная проверка на равномерность кликов
+      if(isSuspicious()){ addLog('Подозрительная регулярность — челлендж'); requireHumanChallenge(); return; }
+
+      // все пройдено — зачисляем
+      acceptClick();
+    });
+
+    // обработка челленджа
+    challengeOk.addEventListener('click', ()=>{
+      const val = Number(slider.value);
+      if(val >= 98){ // простая проверка
+        addLog('Челлендж пройден');
+        closeChallenge();
+        // позволим последний клик пройти — если последний клик был недавно
+        // дать + монету только если последний клик был в пределах 5s
+        const lastClick = clicks[clicks.length-1] || 0;
+        if(Date.now() - lastClick < 5000){ acceptClick(); }
+      } else {
+        addLog('Челлендж не пройден');
+      }
+    });
+
+    // accessibility: клавиатурное нажатие
+    btn.addEventListener('keydown', e=>{ if(e.key==='Enter' || e.key===' ') btn.click(); });
+
+    // защита от автоматического программного вызова: проверяем sourceEvent
+    // (в браузере невозможно полностью запретить, но мы логируем вызовы програмно)
+    const originalClick = btn.click.bind(btn);
+    btn.click = function(){ addLog('Программный вызов кнопки обнаружен — отклонен'); };
+
+    // Показываем начальный лог
+    addLog('Готово. Защита включена.');
+
+    // Примечание: эти проверки — клиентская демонстрация. Для надёжной защиты:
+    // - делайте валидацию и лимиты на сервере
+    // - используйте reCAPTCHA / hCaptcha / или свой серверный rate-limit
+    // - храните баланс на сервере, а не в localStorage
+  </script></body>
+</html>
